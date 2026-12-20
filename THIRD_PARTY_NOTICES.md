@@ -4,6 +4,7 @@ The project code is MIT-licensed. Its dependencies retain their own licenses.
 
 | Component | License / notice | Use |
 | --- | --- | --- |
+| [ZXing-C++](https://github.com/zxing-cpp/zxing-cpp) | [Apache 2.0](third_party/zxing-LICENSE.txt) | QR encoding and decoding |
 | [MTProxy Checker](https://github.com/alimghmi/mtproxychecker) | MIT; [full notice](third_party/mtproxy-checker-LICENSE.txt) | Obfuscated2, FakeTLS and MTProto request/response checking |
 | [Qt / PySide6](https://doc.qt.io/qtforpython-6/licenses.html) | Qt LGPLv3/GPLv3/commercial terms, as applicable; see bundled notices | Desktop interface |
 | [cryptography](https://github.com/pyca/cryptography) | Apache-2.0 or BSD-3-Clause and bundled dependency notices | AES-CTR and X25519 |

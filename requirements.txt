@@ -1,2 +1,3 @@
 PySide6-Essentials==6.12.0
 cryptography==50.0.2
+zxing-cpp==2.3.0

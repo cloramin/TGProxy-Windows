@@ -1,9 +1,8 @@
 """Two distinct measurements: TCP connect and MTProto relay response time."""
-import ipaddress
 import socket
 import time
 from mtproxy_checker import CheckOptions, Mode, ParsedSecret, ProxyTarget, SecretKind, check_proxy
-from .network import tcp_ping
+from .network import RETRY_TIMEOUT, public_address, tcp_ping
 
 def real_delay(item, stop, timeout=4.0):
     """TCP + obfuscated/FakeTLS handshake + nonce-matching resPQ on DC 2.
@@ -27,7 +26,7 @@ def real_delay(item, stop, timeout=4.0):
         else:
             return None, 'INVALID_SECRET'
         addresses = socket.getaddrinfo(item['server'], item['port'], type=socket.SOCK_STREAM)
-        public = list(dict.fromkeys(a[4][0] for a in addresses if ipaddress.ip_address(a[4][0]).is_global))
+        public = list(dict.fromkeys(a[4][0] for a in addresses if public_address(a[4][0])))
         if not public:
             return None, 'NON_PUBLIC_ADDRESS'
         if stop.is_set():
@@ -38,6 +37,8 @@ def real_delay(item, stop, timeout=4.0):
         if result.ok:
             return round(result.rtt_ms, 1), None
         return None, result.error_code.value if result.error_code else 'PROTOCOL_ERROR'
+    except TimeoutError:
+        return None, 'CONNECT_TIMEOUT'
     except (ValueError, OSError, UnicodeError):
         return None, 'NETWORK_ERROR'
 
@@ -45,16 +46,30 @@ def measure(item, stop, timeout=2.0, kind='tcp'):
     result = dict(item, test_kind=kind, tested_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
     if kind in ('tcp', 'both'):
         tcp = tcp_ping(item, stop, timeout)
-        result.update(tcp_ms=tcp['latency_ms'] if tcp else None, tcp_status='ok' if tcp else 'failed',
+        tcp = tcp or {}
+        status = 'ok' if tcp.get('latency_ms') is not None else 'failed'
+        if tcp.get('error') == 'CONNECT_TIMEOUT':
+            status = 'timeout'
+        result.update(tcp_ms=tcp.get('latency_ms'), tcp_status=status,
+                      tcp_retried=tcp.get('retried', False), tcp_error=tcp.get('error'),
                       tcp_tested_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
     if kind in ('real', 'both') and not stop.is_set():
         delay, error = real_delay(item, stop, timeout)
-        result.update(real_ms=delay, real_error=error, real_status='ok' if delay is not None else 'failed',
+        timeouts = ('CONNECT_TIMEOUT', 'RESPONSE_TIMEOUT')
+        retry = delay is None and error in timeouts and not stop.wait(0.25)
+        if retry:
+            delay, error = real_delay(item, stop, max(timeout, RETRY_TIMEOUT))
+        status = 'ok' if delay is not None else 'timeout' if error in timeouts else 'failed'
+        result.update(real_ms=delay, real_error=error, real_status=status, real_retried=retry,
                       real_tested_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
-    if result.get('real_status') == 'ok':
+    if stop.is_set():
+        result['state'] = 'interrupted'
+    elif result.get('real_status') == 'ok':
         result['state'] = 'verified'
     elif result.get('real_status') == 'failed':
         result['state'] = 'protocol_failed'
+    elif 'timeout' in (result.get('real_status'), result.get('tcp_status')):
+        result['state'] = 'uncertain'
     elif result.get('tcp_status') == 'ok':
         result['state'] = 'reachable'
     else:

@@ -1,4 +1,5 @@
 """Input validation, bounded GitHub downloads and public-address TCP probes."""
+import base64
 import html
 import ipaddress
 import json
@@ -11,8 +12,13 @@ import urllib.error
 import urllib.parse as url
 import urllib.request
 
-LINK = re.compile(r'(?:https?://(?:t\.me|telegram\.me)/proxy\?|tg://proxy\?)[^\s<>"\'`]+', re.I)
+LINK = re.compile(r'(?:https?://(?:t\.me|telegram\.me)/proxy\?|tg://proxy\?)[^|\s<>"\'`]+', re.I)
 MAX_BYTES = 2_000_000
+
+def public_address(value):
+    ip = ipaddress.ip_address(value)
+    return ip.is_global and not ip.is_multicast
+
 
 def parse_links(text, source):
     found = {}
@@ -21,12 +27,22 @@ def parse_links(text, source):
             params = url.parse_qs(url.urlsplit(match.rstrip(').,;]}')).query)
             server = params['server'][0].strip().lower().rstrip('.')
             port = int(params['port'][0])
-            secret = params['secret'][0].lower()
+            raw = params['secret'][0]
+            if len(raw) not in (22, 23) and re.fullmatch(r'[0-9a-fA-F]+', raw):
+                secret = raw.lower()
+            elif len(raw) <= 364 and re.fullmatch(r'[A-Za-z0-9_-]+={0,2}', raw):
+                # Telegram URL-safe Base64 secrets are case sensitive.
+                data = base64.urlsafe_b64decode(raw + '=' * (-len(raw) % 4))
+                canonical = base64.urlsafe_b64encode(data).decode('ascii')
+                if raw not in (canonical, canonical.rstrip('=')):
+                    continue
+                secret = data.hex()
+            else:
+                continue
             if not 1 <= port <= 65535 or len(server) > 253:
                 continue
             try:
-                address = ipaddress.ip_address(server)
-                if not address.is_global:
+                if not public_address(server):
                     continue
             except ValueError:
                 if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', server) or '.' not in server:
@@ -71,38 +87,104 @@ class Fetcher:
             raise
 
 
+RETRY_TIMEOUT = 10.0
+
+
+def _connect_ms(addresses, stop, timeout):
+    start = time.perf_counter()
+    expired = False
+    for family, kind, proto, _, target in addresses[:3]:
+        if stop.is_set():
+            return None
+        remaining = timeout - (time.perf_counter() - start)
+        if remaining <= 0:
+            raise TimeoutError
+        try:
+            with socket.socket(family, kind, proto) as sock:
+                sock.settimeout(remaining)
+                sock.connect(target)
+            return (time.perf_counter() - start) * 1000
+        except TimeoutError:
+            expired = True
+        except OSError:
+            continue
+    if expired:
+        raise TimeoutError
+    return None
+
+
 def tcp_ping(item, stop, timeout=2.5):
-    """Two TCP connections, NOT an MTProto authentication/Telegram health check."""
+    """Keep two successful samples. Only repeat a timed-out connect once per test."""
     if stop.is_set():
         return None
     try:
         addresses = socket.getaddrinfo(item['server'], item['port'], type=socket.SOCK_STREAM)
-        addresses = [a for a in addresses if ipaddress.ip_address(a[4][0]).is_global]
-        if not addresses:
-            return None
-        timings = []
-        for _ in range(2):
-            if stop.is_set():
-                return None
-            start = time.perf_counter()
-            connected = False
-            for family, kind, proto, _, target in addresses[:3]:
-                remaining = timeout - (time.perf_counter() - start)
-                if remaining <= 0:
-                    break
-                try:
-                    with socket.socket(family, kind, proto) as sock:
-                        sock.settimeout(remaining)
-                        sock.connect(target)
-                    connected = True
-                    break
-                except OSError:
-                    continue
-            if not connected:
-                return None
-            timings.append((time.perf_counter() - start) * 1000)
-        return dict(item, latency_ms=round(statistics.median(timings), 1), checks='TCP 2/2',
-                    tested_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
+        addresses = [a for a in addresses if public_address(a[4][0])]
     except (OSError, ValueError):
         return None
+    timings = []
+    retried = False
+    while len(timings) < 2:
+        try:
+            ms = _connect_ms(addresses, stop, max(timeout, RETRY_TIMEOUT) if retried else timeout)
+        except TimeoutError:
+            if retried:
+                return dict(latency_ms=None, retried=True, error='CONNECT_TIMEOUT')
+            if stop.wait(0.25):
+                return None
+            retried = True
+            continue
+        if ms is None:
+            return None
+        timings.append(ms)
+    return dict(item, latency_ms=round(statistics.median(timings), 1), checks='TCP 2/2',
+                retried=retried, tested_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
 
+
+def source_host(address):
+    if len(address) > 4096 or not address.isascii() or not address.isprintable():
+        raise ValueError('Expected an encoded HTTPS URL')
+    parsed = url.urlsplit(address)
+    if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
+            or parsed.port not in (443, None) or parsed.fragment
+            or any(c.isspace() or c == '\\' for c in address)):
+        raise ValueError('Expected public HTTPS URL')
+    try:
+        public = public_address(parsed.hostname)
+    except ValueError:
+        public = '.' in parsed.hostname and bool(re.fullmatch(r'[a-z0-9.-]+', parsed.hostname))
+    if not public:
+        raise ValueError('Expected public HTTPS host')
+    return parsed.hostname
+
+
+def public_list(address):
+    """Pin the connection to a checked public address. Never follow redirects."""
+    import http.client
+    import ssl
+
+    host = source_host(address)
+    parsed = url.urlsplit(address)
+    path = url.urlunsplit(('', '', parsed.path or '/', parsed.query, ''))
+    for family, kind, proto, _, target in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
+        if not public_address(target[0]):
+            continue
+        conn = http.client.HTTPSConnection(host, timeout=6)
+        try:
+            with socket.socket(family, kind, proto) as sock:
+                sock.settimeout(6)
+                sock.connect(target)
+                conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+                conn.request('GET', path, headers={'User-Agent': 'TGProxy/3'})
+                with conn.getresponse() as response:
+                    if response.status != 200:
+                        raise ValueError('Source unavailable')
+                    data = response.read(MAX_BYTES + 1)
+                    if len(data) > MAX_BYTES:
+                        raise ValueError('Source too large')
+                    return data.decode('utf-8', 'replace')
+        except OSError:
+            continue
+        finally:
+            conn.close()
+    raise ValueError('No reachable public address')

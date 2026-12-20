@@ -272,6 +272,20 @@ class UI(unittest.TestCase):
             self.w.test_visible()
             self.assertEqual([x['server'] for x in begin.call_args.args[0]['items']], ['9.9.9.9'])
 
+    def test_slow_and_inconclusive_rows(self):
+        slow = dict(item(), state='verified', real_ms=5234.5, real_retried=True)
+        unknown = dict(item('1.1.1.1', 90), state='uncertain', real_status='timeout', real_ms=None)
+        self.w.items = {x['link']: x for x in (slow, unknown)}
+        self.w.render_table()
+        self.assertIn('5234.5', self.w.table.item(0, 4).text())
+        self.assertIn(self.w.t('retry_tip'), self.w.table.item(0, 4).toolTip())
+        self.w.result_filter.setCurrentIndex(4)
+        self.assertTrue(self.w.table.isRowHidden(0))
+        self.assertFalse(self.w.table.isRowHidden(1))
+        self.w.delete_failed()
+        self.assertIn(unknown['link'], self.w.items)
+        self.assertEqual(self.w.reachable(), [slow])
+
     def test_failed_real_is_visible_as_failed(self):
         row=dict(item(),state='protocol_failed',tcp_ms=None,tcp_status='failed',real_ms=None,real_status='failed',real_error='RESPONSE_TIMEOUT')
         self.w.items[row['link']]=row

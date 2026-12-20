@@ -4,6 +4,31 @@
 
 <p align="center"><strong>TGProxy · Windows x64</strong> · NiMAR </p>
 
+## Nimku tools for Windows
+
+To try these additions before release, build from source. Features are inspired by
+[Nimku Proxy](https://github.com/Nimku/Mtproxy-finder-app).
+
+Select a row and click **Open in Telegram** to hand the link to Telegram Desktop.
+Use **★ Tools / QR** to save selected rows, test favorites, share a QR image,
+read a QR from a local image, or export only MTProto successes in latency order.
+Optional checks run every 15 minutes while the window is open and idle.
+Failures trigger a tray notification. Closing the program stops checks.
+
+Under **Scan**, choose Quick (300), Balanced (1,000), Full (15,000, up to
+60 minutes), or Custom to keep the main controls. Auto uses the Qt network
+medium when available, falling back to 24 workers. Wi-Fi uses 32 workers
+and LTE uses 10. The two editable default lists are SoliSpirit Mega and
+[t.me/s/NimkuProxy](https://t.me/s/NimkuProxy). Use direct public HTTPS
+links on port 443, up to 2 MB per list. Removing a list stops new downloads
+from it. Previously cached links may still be tested.
+
+**History** retains the last 50 scans and reports verified links divided by
+completed checks per source. TCP-only checks cannot verify MTProto.
+**Appearance** changes colors, type size and corner radius. Save settings to
+apply changes. Favorites and source URLs are stored unencrypted in
+`data/tools.json`. QR codes contain the full proxy secret.
+
 [![Build](https://github.com/cloramin/TGProxy-Windows/actions/workflows/windows.yml/badge.svg)](https://github.com/cloramin/TGProxy-Windows/actions/workflows/windows.yml)
 [![Release](https://img.shields.io/github/v/release/cloramin/TGProxy-Windows)](https://github.com/cloramin/TGProxy-Windows/releases/latest)
 [![MIT](https://img.shields.io/badge/license-MIT-247560)](LICENSE)
@@ -39,7 +64,7 @@ automatically.
 
 - **Bilingual interface:** switch instantly between English and Persian, with
   native right-to-left text handling and a saved language preference.
-- **Progressive discovery:** fetch three public lists in parallel; optionally
+- **Progressive discovery:** fetch public lists in parallel; optionally
   search for additional GitHub repositories in Extended mode.
 - **Two independent measurements:** TCP Ping and Real delay, in separate columns.
 - **Single or batch tests:** select one row or use Ctrl/Shift to select several;
@@ -91,6 +116,8 @@ cell for the latest check time and error code. Explicitly selected links can be
 copied regardless of their current test status; top/all-pass exports
 exclude failed or pending checks.
 
+Four-digit delays keep their measured value. On timeout, TCP and MTProto each get one retry after 250 ms with a 10-second timeout. Repeated timeouts are marked **Uncertain**, excluded from failure notifications and preserved by **Remove failed**. A confirmed MTProto response still takes priority. The overall scan deadline still applies.
+
 ## Discovery and limits
 
 Built-in public sources:
@@ -98,6 +125,9 @@ Built-in public sources:
 - [SoliSpirit/mtproto](https://github.com/SoliSpirit/mtproto)
 - [0xRadikal/Free-Telegram-Proxy](https://github.com/0xRadikal/Free-Telegram-Proxy)
 - [tgmtproxy/telegram-mtproto-proxy-list](https://github.com/tgmtproxy/telegram-mtproto-proxy-list)
+- [Therealwh/MTPproxyLIST](https://github.com/Therealwh/MTPproxyLIST)
+- [suryadev-sm/free-mtproto-proxy-list](https://github.com/suryadev-sm/free-mtproto-proxy-list)
+- [leshchenko1979/tgproxy](https://github.com/leshchenko1979/tgproxy)
 
 The app reads text files; it does not run code from those repositories. Repository
 stars and public availability are not endorsements. Discovery is bounded by
@@ -128,8 +158,7 @@ find them again. The cache is not treated as a list of working proxies. Temporar
 worker files are removed after a run. For a custom data location, set
 `PROXYFINDER_DATA_DIR` before launch.
 
-There is no telemetry or account sign-in. Network requests go to GitHub source
-hosts and to the selected proxy endpoints. Local, private and other non-public
+There is no telemetry or account sign-in. Network requests go to GitHub, Telegram, configured public HTTPS lists and to the selected proxy endpoints. Local, private and other non-public
 IP targets are excluded. Proxy links may contain private credentials if you
 paste your own links; keep `data/` out of your repository. It is already ignored
 by `.gitignore`.

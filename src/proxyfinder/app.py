@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QLabel, QPushButton, QComboBox, QCheckBox, QLineEdit, QTableWidget, QTableWidgetItem,
     QHeaderView, QAbstractItemView, QFrame, QProgressBar, QTextEdit, QDialog,
     QDialogButtonBox, QMessageBox, QSizePolicy)
+from .extras import Tools
 from .network import parse_links
 from .table import ProxyTable
 from .paths import DATA_DIR, APP_ROOT, PROJECT_ROOT, asset
@@ -21,6 +22,7 @@ TEXT = {
  'title': ('TGProxy', 'TGProxy'),
  'find': ('پیدا کردن و تست', 'Find & test'),
  'stop': ('توقف', 'Stop'),
+ 'full': ('کامل · ۶۰ دقیقه', 'Full · 60 minutes'),
  'quick': ('سریع · ۴۵ ثانیه', 'Quick · 45 seconds'),
  'deep': ('گسترده · ۱۲۰ ثانیه', 'Extended · 120 seconds'),
  'limit': ('حداکثر لینک', 'Link limit'),
@@ -52,6 +54,9 @@ TEXT = {
  'filter_tcp': ('فقط پاسخ TCP', 'TCP only'),
  'filter_failed': ('ناموفق', 'Failed'),
  'test_failed': ('ناموفق', 'Failed'),
+ 'uncertain': ('نامشخص', 'Uncertain'),
+ 'retry_tip': ('پس از وقفه، با مهلت ۱۰ ثانیه دوباره تست شد.', 'Retested with a 10-second timeout after a timeout.'),
+ 'retry_policy': ('پس از پایان مهلت، یک بار دیگر با مهلت ۱۰ ثانیه تست می‌شود. سقف زمان اسکن پابرجاست.', 'On timeout, retry once with 10 seconds. The overall scan deadline still applies.'),
  'test_timeout': ('پایان مهلت', 'Timed out'),
  'fastest': ('کمترین پینگ TCP', 'Lowest TCP ping'),
  'slowest': ('بیشترین پینگ TCP', 'Highest TCP ping'),
@@ -174,6 +179,8 @@ class Window(QMainWindow):
             self.settings = json.loads((ROOT / 'settings.json').read_text('utf-8'))
         except (OSError, ValueError):
             pass
+        if not isinstance(self.settings, dict):
+            self.settings = {}
         self.lang = self.settings.get('language', 'en')
         if self.lang not in ('fa', 'en'):
             self.lang = 'fa'
@@ -202,6 +209,9 @@ class Window(QMainWindow):
         heading.addWidget(logo)
         heading.addWidget(self.label('title', 'title'))
         heading.addStretch()
+        self.tools = Tools(self, ROOT, STYLE)
+        heading.addWidget(self.tools.button)
+        heading.addWidget(self.tools.connect_button)
         self.language = QPushButton()
         self.language.setFixedHeight(32)
         self.language.clicked.connect(self.toggle_language)
@@ -227,10 +237,10 @@ class Window(QMainWindow):
         self.find_button = self.button('find', self.find, 'primary')
         self.stop_button = self.button('stop', self.cancel, 'stop')
         self.stop_button.setEnabled(False)
-        self.mode = self.combo(['quick', 'deep'])
+        self.mode = self.combo(['quick', 'deep', 'full'])
         self.limit = QComboBox()
         self.limit.setFixedHeight(36)
-        self.limit.addItems(['100', '300', '500', '1000', '3000'])
+        self.limit.addItems(['100', '300', '500', '1000', '3000', '15000'])
         self.limit.setCurrentText('300')
         self.limit.setLayoutDirection(LTR)
         controls.addWidget(self.find_button)
@@ -274,7 +284,7 @@ class Window(QMainWindow):
         self.search.setMinimumWidth(140)
         self.search.textChanged.connect(self.filter_rows)
         row.addWidget(self.search, 1)
-        self.result_filter = self.combo(['filter_all', 'filter_real', 'filter_tcp', 'filter_failed'])
+        self.result_filter = self.combo(['filter_all', 'filter_real', 'filter_tcp', 'filter_failed', 'uncertain'])
         self.result_filter.currentIndexChanged.connect(self.filter_rows)
         row.addWidget(self.result_filter)
         testing.addLayout(row)
@@ -348,6 +358,7 @@ class Window(QMainWindow):
         self.event_timer = QTimer(self)
         self.event_timer.setInterval(100)
         self.event_timer.timeout.connect(self.read_events)
+        self.tools.restore()
         self.refresh_language()
         self.apply_sort()
 
@@ -389,6 +400,7 @@ class Window(QMainWindow):
         self.setLayoutDirection(RTL if self.lang == 'fa' else LTR)
         self.setWindowTitle(self.t('title'))
         self.activity_dialog.setWindowTitle(self.t('activity'))
+        self.tools.translate()
         self.language.setText('English' if self.lang == 'fa' else 'فارسی')
         self.language.setLayoutDirection(LTR if self.lang == 'fa' else RTL)
         for widget, key in self.bindings:
@@ -400,6 +412,7 @@ class Window(QMainWindow):
                 combo.setItemText(i, self.t(key))
             combo.setMinimumWidth(combo.fontMetrics().horizontalAdvance(max([self.t(k) for k in keys], key=len)) + 48)
             combo.blockSignals(False)
+        self.timeout.setToolTip(self.t('retry_policy'))
         self.search.setPlaceholderText(self.t('filter'))
         self.test_visible_button.setToolTip(self.t('test_visible_tip'))
         self.selection_copy.setToolTip(self.t('copy_selected'))
@@ -474,11 +487,14 @@ class Window(QMainWindow):
             def number(key):
                 if item.get(key) is not None:
                     return f"{item[key]:.1f}"
+                if item.get(key.split('_')[0] + '_status') == 'timeout':
+                    return self.t('uncertain')
                 if item.get(key.split('_')[0] + '_status') == 'failed':
                     timed_out = key == 'real_ms' and 'TIMEOUT' in str(item.get('real_error', ''))
                     return self.t('test_timeout' if timed_out else 'test_failed')
                 return '—'
-            values = [self.t(item.get('state', 'testing')), item['server'], str(item['port']),
+            star = '★ ' if item['link'] in self.tools.favorites else ''
+            values = [star + self.t(item.get('state', 'testing')), item['server'], str(item['port']),
                       number('tcp_ms'), number('real_ms'), source, item.get('tested_at', '')[11:19] or '—']
             for col, value in enumerate(values):
                 cell = NumericItem(value) if col in (2, 3, 4, 6) else QTableWidgetItem(value)
@@ -498,6 +514,8 @@ class Window(QMainWindow):
                 if col in (3, 4):
                     prefix = 'tcp' if col == 3 else 'real'
                     tooltip = self.t(prefix + '_tip') + '\n' + item.get(prefix + '_tested_at', '')
+                    if item.get(prefix + '_retried'):
+                        tooltip += '\n' + self.t('retry_tip')
                     if col == 4 and item.get('real_error'):
                         tooltip += '\n' + item['real_error']
                 cell.setToolTip(tooltip)
@@ -515,7 +533,7 @@ class Window(QMainWindow):
         for row in range(self.table.rowCount()):
             item = self.items[self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)]
             kind = self.result_filter.currentIndex()
-            matches = [True, item.get('state') == 'verified', item.get('tcp_ms') is not None and item.get('real_ms') is None, item.get('state') in ('unreachable', 'protocol_failed', 'interrupted')][kind]
+            matches = [True, item.get('state') == 'verified', item.get('tcp_ms') is not None and item.get('real_ms') is None, item.get('state') in ('unreachable', 'protocol_failed', 'interrupted'), item.get('state') == 'uncertain'][kind]
             self.table.setRowHidden(row, not matches or query not in (item['server'] + ' ' + item['source']).casefold())
         self.update_selection_actions()
 
@@ -537,7 +555,7 @@ class Window(QMainWindow):
             return
         self.items.clear()
         self.table.setRowCount(0)
-        self.begin({'mode': 'find', 'discover': self.mode.currentIndex() == 1})
+        self.begin({'mode': 'find', 'discover': self.mode.currentIndex() > 0})
 
     def retest(self, selected):
         items = self.selected() if selected else list(self.items.values())
@@ -551,32 +569,45 @@ class Window(QMainWindow):
             return
         self.busy, self.stopped, self.got_done = True, False, False
         self.scan_mode = config['mode']
-        self.logs.clear()
-        self.stats = dict(found=0, tested=0, passed=0, elapsed=0)
-        self.render_logs()
-        self.update_stats()
+        if not config.get('monitor'):
+            self.logs.clear()
+            self.stats = dict(found=0, tested=0, passed=0, elapsed=0)
+            self.render_logs()
+            self.update_stats()
         config.update(limit=int(self.limit.currentText()), timeout=[2, 4, 6][self.timeout.currentIndex()],
                       test_kind=['tcp', 'real', 'both'][self.test_kind.currentIndex()],
-                      budget=120 if self.mode.currentIndex() == 1 else 45)
+                      budget=[45, 120, 3600][self.mode.currentIndex()])
+        self.tools.configure(config)
         if config['mode'] == 'test':
             config['limit'] = len(config['items'])
             # Preserve original dictionaries for serialization; invalidate stale test results.
             config['items'] = [dict(x) for x in config['items']]
-            for item in config['items']:
-                self.items[item['link']] = dict(item, state='testing', tested_at='')
-                for prefix in ('tcp', 'real') if config['test_kind'] == 'both' else (config['test_kind'],):
-                    self.items[item['link']][prefix + '_ms'] = None
-                    self.items[item['link']][prefix + '_status'] = 'testing'
-            self.render_table()
-        self.set_status('starting')
+            if not self.tools.checking:
+                for item in config['items']:
+                    self.items[item['link']] = dict(item, state='testing', tested_at='')
+                    for prefix in ('tcp', 'real') if config['test_kind'] == 'both' else (config['test_kind'],):
+                        self.items[item['link']][prefix + '_retried'] = False
+                        self.items[item['link']][prefix + '_error'] = None
+                        self.items[item['link']][prefix + '_ms'] = None
+                        self.items[item['link']][prefix + '_status'] = 'testing'
+                self.render_table()
+        if not self.tools.checking:
+            self.set_status('starting')
+            self.progress.setValue(0)
         self.set_busy(True)
-        self.progress.setValue(0)
         self.buffer = b''
         self.event_offset = 0
-        self.scan_temp = tempfile.TemporaryDirectory(prefix='scan-', dir=ROOT)
-        self.config_path = Path(self.scan_temp.name) / 'config.json'
-        self.events_path = Path(self.scan_temp.name) / 'events.jsonl'
-        self.config_path.write_text(json.dumps(config), encoding='utf-8')
+        self.scan_temp = None
+        try:
+            self.scan_temp = tempfile.TemporaryDirectory(prefix='scan-', dir=ROOT)
+            self.config_path = Path(self.scan_temp.name) / 'config.json'
+            self.events_path = Path(self.scan_temp.name) / 'events.jsonl'
+            self.config_path.write_text(json.dumps(config), encoding='utf-8')
+        except OSError:
+            self.abort_start(self.t('save_error'))
+            return
+        if self.process is not None:
+            self.process.deleteLater()
         self.process = QProcess(self)
         self.process.setWorkingDirectory(str(APP_ROOT))
         self.process.finished.connect(self.finished)
@@ -586,6 +617,8 @@ class Window(QMainWindow):
         else:
             program = str(Path(sys.executable).with_name('python.exe')) if os.name == 'nt' else sys.executable
             args = [str(PROJECT_ROOT / 'run.py'), '--worker', str(self.config_path), str(self.events_path)]
+        self.render_pending = False
+        self.last_render = 0
         self.event_timer.start()
         self.process.start(program, args)
 
@@ -603,8 +636,9 @@ class Window(QMainWindow):
             self.buffer += stream.read()
             self.event_offset = stream.tell()
         changed = False
-        while b'\n' in self.buffer:
-            line, self.buffer = self.buffer.split(b'\n', 1)
+        lines = self.buffer.split(b'\n')
+        self.buffer = lines.pop()
+        for line in lines:
             try:
                 event = json.loads(line)
             except ValueError:
@@ -612,14 +646,19 @@ class Window(QMainWindow):
             kind = event.pop('type')
             if kind == 'result':
                 item = event['item']
-                if item.get('state') in ('reachable', 'verified') or item.get('tcp_ms') is not None or self.scan_mode == 'test':
+                self.tools.record(item)
+                if self.tools.checking:
+                    continue
+                if item.get('state') in ('reachable', 'verified', 'uncertain') or item.get('tcp_ms') is not None or self.scan_mode == 'test':
                     previous = self.items.get(item['link'], {})
                     self.items[item['link']] = dict(previous, **item)
-                    if item.get('test_kind') == 'tcp' and item.get('tcp_status') == 'failed':
+                    if item.get('test_kind') == 'tcp' and item.get('tcp_status') in ('failed', 'timeout'):
                         self.items[item['link']]['real_ms'] = None
                         self.items[item['link']]['real_status'] = 'not_tested'
+                        self.items[item['link']]['real_retried'] = False
+                        self.items[item['link']]['real_error'] = None
                     changed = True
-            elif kind == 'progress':
+            elif kind == 'progress' and not self.tools.checking:
                 self.stats.update({k: event[k] for k in ('found', 'tested', 'elapsed')})
                 self.update_stats()
                 self.progress.setValue(min(100, int(100 * event['elapsed'] / event['budget'])))
@@ -630,22 +669,43 @@ class Window(QMainWindow):
             elif kind in TEXT:
                 self.log_event(kind, **event)
         if changed:
+            self.render_pending = True
+        if getattr(self, 'render_pending', False) and time.monotonic() - getattr(self, 'last_render', 0) >= min(3, len(self.items) / 2000):
+            self.render_pending = False
+            self.last_render = time.monotonic()
             self.render_table()
             self.update_stats()
 
     def process_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
-            self.log_event('fatal', error=self.process.errorString())
-            self.finish_ui()
-            self.set_status('fatal', error=self.process.errorString())
+            self.abort_start(self.process.errorString())
 
-    def finished(self, *args):
-        self.read_events()
+    def abort_start(self, error):
+        self.log_event('fatal', error=error)
+        self.interrupt_pending()
+        self.finish_ui()
+        self.tools.checking = False
+        self.set_status('fatal', error=error)
+
+    def interrupt_pending(self):
         for item in self.items.values():
             if item.get('state') == 'testing':
                 item['state'] = 'interrupted'
+                for key in ('real_status', 'tcp_status'):
+                    if item.get(key) == 'testing':
+                        item[key] = 'interrupted'
         self.render_table()
+
+    def finished(self, *args):
+        self.read_events()
+        if self.tools.checking:
+            self.finish_ui()
+            self.tools.finish()
+            self.tools.checking = False
+            return
+        self.interrupt_pending()
         self.finish_ui()
+        self.tools.finish()
         count = len(self.reachable())
         if self.stopped:
             self.set_status('stopped')
@@ -659,12 +719,16 @@ class Window(QMainWindow):
 
     def finish_ui(self):
         self.event_timer.stop()
-        if hasattr(self, 'scan_temp'):
-            self.scan_temp.cleanup()
+        if getattr(self, 'scan_temp', None):
+            try:
+                self.scan_temp.cleanup()
+            except OSError:
+                self.log_event('save_error')
+            self.scan_temp = None
         self.busy = False
         self.set_busy(False)
         self.update_stats()
-        if self.got_done and not self.timed_out:
+        if not self.tools.checking and self.got_done and not self.timed_out:
             self.progress.setValue(100)
 
     def cancel(self):
@@ -790,11 +854,14 @@ class Window(QMainWindow):
                 self.set_status('invalid')
 
     def closeEvent(self, event):
+        self.tools.timer.stop()
+        self.tools.tray.hide()
         try:
             self.save_settings()
         except OSError:
             pass
         if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
+            self.stopped = True
             self.process.kill()
             self.process.waitForFinished(1000)
         event.accept()
